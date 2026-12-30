@@ -80,19 +80,62 @@ For home-manager, import `project.homeModule`.
 | `service.home.*` | disabled | home-manager user unit |
 | `devShell.enable` | `true` | provide a dev shell |
 
-`service.system` keys: `enable, name, description, wantedBy, after, user,
-group, dynamicUser, stateDirectory, environmentFile, arguments, environment,
-workingDirectory, serviceConfig, path, module`.
-`service.home` keys: `enable, name, description, wantedBy, after, stateDirectory,
+`service.system` seeds the *defaults* of the `services.<name>.*` NixOS options;
+override them in your system config. Keys: `enable, name, description, wantedBy,
+after, user, group, dynamicUser, stateDirectory, environmentFile, arguments,
+environment, workingDirectory, serviceConfig, path`. `service.home` stays a raw
+`systemd.user.services.<name>` unit (home-manager has no `services.<name>`);
+keys: `enable, name, description, wantedBy, after, stateDirectory,
 environmentFile, arguments, environment, serviceConfig, module`.
 
-- `dynamicUser = true` sets systemd `DynamicUser=` (ephemeral user, no
-  `/etc/passwd` entry).
+The module registers `options.services.<name>.*` (typed, documented) and wires
+them into `systemd.services.<name>` plus generated config files:
+
+- `dynamicUser = true` sets `DynamicUser=` (ephemeral user, no `/etc/passwd`).
 - `stateDirectory = true | "name"` sets `StateDirectory=`; with `dynamicUser`
   this lands at `/var/lib/private/<name>` (private, 0700), bind-mounted to
   `/var/lib/<name>` inside the unit. `null` (default) leaves it off.
 - `environmentFile = [ "/path.env", … ]` sets `EnvironmentFile=` (space-joined;
   prefix a path with `-` to ignore a missing file).
+
+### `config.schema.toml` — typed config entries
+
+Drop a `config.schema.toml` in the project root (next to `Cargo.toml`). Each
+top-level table becomes a typed option under `services.<name>.config.<key>`:
+
+```toml
+[listen]
+type = "string"          # string | int | bool | enum | list
+default = "127.0.0.1:8080"
+description = "Address to bind."
+
+[workers]
+type = "int"
+default = 4
+
+[log-level]
+type = "enum"
+values = [ "debug", "info", "warn", "error" ]
+default = "info"
+
+[db-url]
+type = "string"
+default = "postgres://localhost/app"
+secret = true            # -> /etc/<name>/secrets.env, passed via EnvironmentFile
+```
+
+The module generates two files and wires them into the unit:
+
+- `/etc/<name>/config.toml` (mode 0644) — non-secret entries as TOML.
+- `/etc/<name>/secrets.env` (mode 0600) — `secret = true` entries as
+  `KEY=VALUE` (key uppercased, `-`→`_`), added to `EnvironmentFile=`.
+
+Override the seeded defaults in your system config:
+
+```nix
+services.rusty-example.config.listen = "0.0.0.0:9000";
+services.rusty-example.config.workers = 8;
+```
 
 ## Example
 

@@ -326,6 +326,10 @@ let
   };
 
   # --- services ------------------------------------------------------------
+  # `service.system` seeds the *defaults* of the `services.<name>.*` options;
+  # the user overrides them in their system config. `service.home` stays a raw
+  # `systemd.user.services.<name>` unit (home-manager has no services.<name>).
+
   sysCfg = {
     enable = false;
     name = pname';
@@ -342,7 +346,6 @@ let
     workingDirectory = null;
     serviceConfig = { };
     path = [ ];
-    module = { };
   }
   // (service.system or { });
 
@@ -361,18 +364,8 @@ let
   }
   // (service.home or { });
 
-  envList = lib.mapAttrsToList (k: v: "${k}=${v}") sysCfg.environment;
   homeEnvList = lib.mapAttrsToList (k: v: "${k}=${v}") homeCfg.environment;
-
-  # `stateDirectory`: null = off, true = use the service name, string = custom.
-  # With `dynamicUser`, systemd places this at /var/lib/private/<name>.
-  sysStateDir =
-    if sysCfg.stateDirectory == null then
-      null
-    else if sysCfg.stateDirectory == true then
-      sysCfg.name
-    else
-      sysCfg.stateDirectory;
+  homeEnvFile = lib.concatStringsSep " " homeCfg.environmentFile;
   homeStateDir =
     if homeCfg.stateDirectory == null then
       null
@@ -381,29 +374,60 @@ let
     else
       homeCfg.stateDirectory;
 
-  sysEnvFile = lib.concatStringsSep " " sysCfg.environmentFile;
-  homeEnvFile = lib.concatStringsSep " " homeCfg.environmentFile;
+  # --- config.schema.toml -> typed config entries --------------------------
+  # Each top-level table is a typed entry under services.<name>.config.<key>.
+  # `secret = true` entries are written to /etc/<name>/secrets.env (mode 0600)
+  # and passed to the unit via EnvironmentFile; the rest go to
+  # /etc/<name>/config.toml (mode 0644) as TOML.
+  configSchemaPath = "${src}/config.schema.toml";
+  configSchema =
+    if builtins.pathExists configSchemaPath then
+      builtins.fromTOML (builtins.readFile configSchemaPath)
+    else
+      { };
 
-  systemService = {
-    description = sysCfg.description;
-    wantedBy = sysCfg.wantedBy;
-    after = sysCfg.after;
-    path = [ package ] ++ sysCfg.path;
-    serviceConfig = {
-      Type = "simple";
-      ExecStart = lib.concatStringsSep " " ([ "${package}/bin/${binName}" ] ++ sysCfg.arguments);
-    }
-    // lib.optionalAttrs (sysCfg.user != null) { User = sysCfg.user; }
-    // lib.optionalAttrs (sysCfg.group != null) { Group = sysCfg.group; }
-    // lib.optionalAttrs sysCfg.dynamicUser { DynamicUser = true; }
-    // lib.optionalAttrs (sysStateDir != null) { StateDirectory = sysStateDir; }
-    // lib.optionalAttrs (sysCfg.workingDirectory != null) {
-      WorkingDirectory = sysCfg.workingDirectory;
-    }
-    // lib.optionalAttrs (envList != [ ]) { Environment = envList; }
-    // lib.optionalAttrs (sysEnvFile != "") { EnvironmentFile = sysEnvFile; }
-    // sysCfg.serviceConfig;
+  entryType =
+    entry:
+    let
+      t = entry.type or "string";
+    in
+    if t == "string" then
+      lib.types.str
+    else if t == "int" then
+      lib.types.int
+    else if t == "bool" then
+      lib.types.bool
+    else if t == "enum" then
+      lib.types.enum (entry.values or [ ])
+    else if t == "list" then
+      lib.types.listOf lib.types.str
+    else
+      lib.types.unspecified;
+
+  configSubmodule = { config, ... }: {
+    options = lib.mapAttrs (
+      name: entry:
+      lib.mkOption {
+        type = entryType entry;
+        default = entry.default;
+        description = entry.description or "Config entry ${name}.";
+        example = entry.example or null;
+      }
+    ) configSchema;
   };
+
+  secretKeys = lib.filter (k: (configSchema.${k}.secret or false)) (lib.attrNames configSchema);
+  envName = k: lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] k);
+  tomlValue =
+    v:
+    if builtins.isBool v then
+      lib.boolToString v
+    else if builtins.isInt v then
+      toString v
+    else if builtins.isList v then
+      "[ " + lib.concatStringsSep ", " (map tomlValue v) + " ]"
+    else
+      "\"${v}\"";
 
   homeService = {
     description = homeCfg.description;
@@ -418,12 +442,157 @@ let
     // homeCfg.serviceConfig;
   };
 
-  # Convenience modules: plain attrsets using the captured `lib`, so they can
-  # be imported anywhere without relying on evaluator-supplied module args.
-  nixosModule = {
-    config = lib.mkIf sysCfg.enable { systemd.services.${sysCfg.name} = systemService; };
-  }
-  // sysCfg.module;
+  # NixOS module: options.services.<name>.* (defaults seeded from service.system
+  # and config.schema.toml, overridable in the system config) wired into
+  # systemd.services.<name> + generated /etc/<name>/config.toml and secrets.env.
+  nixosModule = { config, ... }: {
+    options.services.${sysCfg.name} = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = sysCfg.enable;
+        description = "Enable the ${sysCfg.name} service.";
+      };
+      name = lib.mkOption {
+        type = lib.types.str;
+        default = sysCfg.name;
+        description = "Service name.";
+      };
+      description = lib.mkOption {
+        type = lib.types.str;
+        default = sysCfg.description;
+        description = "Unit description.";
+      };
+      wantedBy = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = sysCfg.wantedBy;
+        description = "Targets to pull into at boot.";
+      };
+      after = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = sysCfg.after;
+        description = "Order after.";
+      };
+      user = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = sysCfg.user;
+        description = "Run as user.";
+      };
+      group = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = sysCfg.group;
+        description = "Run as group.";
+      };
+      dynamicUser = lib.mkOption {
+        type = lib.types.bool;
+        default = sysCfg.dynamicUser;
+        description = "Ephemeral user (DynamicUser=); state lands at /var/lib/private/<name>.";
+      };
+      stateDirectory = lib.mkOption {
+        type = lib.types.nullOr (
+          lib.types.oneOf [
+            lib.types.bool
+            lib.types.str
+          ]
+        );
+        default = sysCfg.stateDirectory;
+        description = "StateDirectory=; true uses the service name.";
+      };
+      environmentFile = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = sysCfg.environmentFile;
+        description = "EnvironmentFile= paths.";
+      };
+      arguments = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = sysCfg.arguments;
+        description = "Extra ExecStart args.";
+      };
+      environment = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = sysCfg.environment;
+        description = "Environment= vars.";
+      };
+      workingDirectory = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = sysCfg.workingDirectory;
+        description = "WorkingDirectory=.";
+      };
+      serviceConfig = lib.mkOption {
+        type = lib.types.attrsOf lib.types.unspecified;
+        default = sysCfg.serviceConfig;
+        description = "Extra [Service] directives.";
+      };
+      path = lib.mkOption {
+        type = lib.types.listOf lib.types.package;
+        default = sysCfg.path;
+        description = "Packages on the unit PATH.";
+      };
+      config = lib.mkOption {
+        type = lib.types.submodule configSubmodule;
+        default = { };
+        description = "Typed config entries (from config.schema.toml).";
+      };
+    };
+    config = lib.mkIf config.services.${sysCfg.name}.enable {
+      systemd.services.${sysCfg.name} = {
+        description = config.services.${sysCfg.name}.description;
+        wantedBy = config.services.${sysCfg.name}.wantedBy;
+        after = config.services.${sysCfg.name}.after;
+        path = [ package ] ++ config.services.${sysCfg.name}.path;
+        serviceConfig = {
+          Type = "simple";
+          ExecStart = lib.concatStringsSep " " (
+            [ "${package}/bin/${binName}" ] ++ config.services.${sysCfg.name}.arguments
+          );
+        }
+        // lib.optionalAttrs (config.services.${sysCfg.name}.user != null) {
+          User = config.services.${sysCfg.name}.user;
+        }
+        // lib.optionalAttrs (config.services.${sysCfg.name}.group != null) {
+          Group = config.services.${sysCfg.name}.group;
+        }
+        // lib.optionalAttrs config.services.${sysCfg.name}.dynamicUser { DynamicUser = true; }
+        // lib.optionalAttrs (config.services.${sysCfg.name}.stateDirectory != null) {
+          StateDirectory =
+            if config.services.${sysCfg.name}.stateDirectory == true then
+              sysCfg.name
+            else
+              config.services.${sysCfg.name}.stateDirectory;
+        }
+        // lib.optionalAttrs (config.services.${sysCfg.name}.workingDirectory != null) {
+          WorkingDirectory = config.services.${sysCfg.name}.workingDirectory;
+        }
+        // lib.optionalAttrs (config.services.${sysCfg.name}.environment != { }) {
+          Environment = lib.mapAttrsToList (k: v: "${k}=${v}") config.services.${sysCfg.name}.environment;
+        }
+        //
+          lib.optionalAttrs ((secretKeys != [ ]) || config.services.${sysCfg.name}.environmentFile != [ ])
+            {
+              EnvironmentFile = lib.concatStringsSep " " (
+                (lib.optionals (secretKeys != [ ]) [ "/etc/${sysCfg.name}/secrets.env" ])
+                ++ config.services.${sysCfg.name}.environmentFile
+              );
+            }
+        // config.services.${sysCfg.name}.serviceConfig;
+      };
+      environment.etc."${sysCfg.name}/config.toml" = {
+        text = lib.concatStringsSep "\n" (
+          lib.mapAttrsToList (k: v: "${k} = ${tomlValue v}") (
+            lib.filterAttrs (k: v: !(lib.elem k secretKeys)) config.services.${sysCfg.name}.config
+          )
+        );
+        mode = "0644";
+      };
+      environment.etc."${sysCfg.name}/secrets.env" = lib.mkIf (secretKeys != [ ]) {
+        text = lib.concatStringsSep "\n" (
+          lib.mapAttrsToList (k: v: "${envName k}=${v}") (
+            lib.filterAttrs (k: v: lib.elem k secretKeys) config.services.${sysCfg.name}.config
+          )
+        );
+        mode = "0600";
+      };
+    };
+  };
 
   homeModule = {
     config = lib.mkIf homeCfg.enable { systemd.user.services.${homeCfg.name} = homeService; };
@@ -463,13 +632,7 @@ rec {
   version = version';
   devShell = devShell';
 
-  # Single module combining both service wirings (plus `module` passthroughs).
-  module = {
-    config = lib.mkMerge [
-      (lib.mkIf sysCfg.enable { systemd.services.${sysCfg.name} = systemService; })
-      (lib.mkIf homeCfg.enable { systemd.user.services.${homeCfg.name} = homeService; })
-    ];
-  }
-  // sysCfg.module
-  // homeCfg.module;
+  # `module` is the NixOS module that registers `services.<name>.*` (system).
+  # For home-manager, import `homeModule` separately (raw systemd.user unit).
+  module = nixosModule;
 }

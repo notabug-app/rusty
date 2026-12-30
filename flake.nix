@@ -40,6 +40,8 @@
           enable = true;
           wantedBy = [ "multi-user.target" ];
           arguments = [ "--serve" ];
+          dynamicUser = true;
+          stateDirectory = true;
         };
         service.home.enable = true;
         autocompletion = {
@@ -85,6 +87,13 @@
         modules = [
           example.nixosModule
           {
+            # Override the schema-seeded defaults (listen, workers, log-level).
+            services.rusty-example.config.listen = "0.0.0.0:9000";
+            services.rusty-example.config.workers = 8;
+            services.rusty-example.config.log-level = "debug";
+            # db-url is `secret = true` -> lands in /etc/rusty-example/secrets.env.
+            services.rusty-example.config.db-url = "postgres://user:pw@db:5432/app";
+
             fileSystems."/" = {
               device = "/dev/vda1";
               fsType = "ext4";
