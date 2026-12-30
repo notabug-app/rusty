@@ -100,14 +100,19 @@ them into `systemd.services.<name>` plus generated config files:
 
 ### `config.schema.toml` — typed config entries
 
-Drop a `config.schema.toml` in the project root (next to `Cargo.toml`). Each
-top-level table becomes a typed option under `services.<name>.config.<key>`:
+Drop a `config.schema.toml` in the project root (next to `Cargo.toml`). A table
+with `type` is a **leaf** entry; a table without `type` is a **group** whose
+sub-tables become nested options under `services.<name>.config.<group>.<key>`:
 
 ```toml
-[listen]
+[server]                 # group (no `type`)
+[server.host]
 type = "string"          # string | int | bool | enum | list
-default = "127.0.0.1:8080"
-description = "Address to bind."
+default = "127.0.0.1"
+description = "Bind address."
+[server.port]
+type = "int"
+default = 8080
 
 [workers]
 type = "int"
@@ -118,7 +123,8 @@ type = "enum"
 values = [ "debug", "info", "warn", "error" ]
 default = "info"
 
-[db-url]
+[db]                     # group
+[db.url]
 type = "string"
 default = "postgres://localhost/app"
 secret = true            # -> /etc/<name>/secrets.env, passed via EnvironmentFile
@@ -126,15 +132,18 @@ secret = true            # -> /etc/<name>/secrets.env, passed via EnvironmentFil
 
 The module generates two files and wires them into the unit:
 
-- `/etc/<name>/config.toml` (mode 0644) — non-secret entries as TOML.
-- `/etc/<name>/secrets.env` (mode 0600) — `secret = true` entries as
-  `KEY=VALUE` (key uppercased, `-`→`_`), added to `EnvironmentFile=`.
+- `/etc/<name>/config.toml` (mode 0644) — non-secret leaves as TOML, with
+  `[group]` sections for nested groups.
+- `/etc/<name>/secrets.env` (mode 0600) — `secret = true` leaves as
+  `KEY=VALUE` (dotted path uppercased, `-`/`.`→`_`), added to `EnvironmentFile=`.
 
 Override the seeded defaults in your system config:
 
 ```nix
-services.rusty-example.config.listen = "0.0.0.0:9000";
+services.rusty-example.config.server.host = "0.0.0.0";
+services.rusty-example.config.server.port = 9000;
 services.rusty-example.config.workers = 8;
+services.rusty-example.config.db.url = "postgres://user:pw@db:5432/app";
 ```
 
 ## Example

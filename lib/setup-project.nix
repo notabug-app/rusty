@@ -375,10 +375,11 @@ let
       homeCfg.stateDirectory;
 
   # --- config.schema.toml -> typed config entries --------------------------
-  # Each top-level table is a typed entry under services.<name>.config.<key>.
-  # `secret = true` entries are written to /etc/<name>/secrets.env (mode 0600)
-  # and passed to the unit via EnvironmentFile; the rest go to
-  # /etc/<name>/config.toml (mode 0644) as TOML.
+  # The schema is a tree. A table with `type` is a leaf entry; a table without
+  # `type` is a group whose sub-tables become nested options under
+  # services.<name>.config.<group>.<key>. `secret = true` leaves go to
+  # /etc/<name>/secrets.env (mode 0600, KEY=VALUE); the rest to
+  # /etc/<name>/config.toml (mode 0644, TOML with [group] sections).
   configSchemaPath = "${src}/config.schema.toml";
   configSchema =
     if builtins.pathExists configSchemaPath then
@@ -404,20 +405,58 @@ let
     else
       lib.types.unspecified;
 
-  configSubmodule = { config, ... }: {
-    options = lib.mapAttrs (
-      name: entry:
-      lib.mkOption {
-        type = entryType entry;
-        default = entry.default;
-        description = entry.description or "Config entry ${name}.";
-        example = entry.example or null;
-      }
-    ) configSchema;
-  };
+  isLeaf = node: builtins.isAttrs node && builtins.hasAttr "type" node;
 
-  secretKeys = lib.filter (k: (configSchema.${k}.secret or false)) (lib.attrNames configSchema);
-  envName = k: lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] k);
+  # Recursively turn the schema tree into nested option declarations.
+  schemaToOptions =
+    schema:
+    lib.mapAttrs (
+      name: node:
+      if isLeaf node then
+        lib.mkOption {
+          type = entryType node;
+          default = node.default;
+          description = node.description or "Config entry ${name}.";
+          example = node.example or null;
+        }
+      else
+        lib.mkOption {
+          type = lib.types.submodule (
+            { ... }:
+            {
+              options = schemaToOptions node;
+            }
+          );
+          default = { };
+          description = "Config group ${name}.";
+        }
+    ) schema;
+
+  configSubmodule =
+    {
+      config,
+      ...
+    }:
+    {
+      options = schemaToOptions configSchema;
+    };
+
+  # Flatten the schema into dotted paths -> leaf node, for secret/env handling.
+  flattenSchema =
+    prefix: schema:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        name: node:
+        let
+          path = if prefix == "" then name else "${prefix}.${name}";
+        in
+        if isLeaf node then [ { inherit path node; } ] else flattenSchema path node
+      ) schema
+    );
+  flatLeaves = flattenSchema "" configSchema;
+  secretPaths = lib.map (l: l.path) (lib.filter (l: l.node.secret or false) flatLeaves);
+
+  envName = path: lib.toUpper (lib.replaceStrings [ "-" "." ] [ "_" "_" ] path);
   tomlValue =
     v:
     if builtins.isBool v then
@@ -428,6 +467,35 @@ let
       "[ " + lib.concatStringsSep ", " (map tomlValue v) + " ]"
     else
       "\"${v}\"";
+
+  # Emit a (sub)table as TOML: non-secret leaves first, then [group] sections.
+  tomlEmit =
+    prefix: tbl:
+    let
+      names = lib.attrNames tbl;
+      leafNames = lib.filter (k: !(builtins.isAttrs tbl.${k})) names;
+      groupNames = lib.filter (k: builtins.isAttrs tbl.${k}) names;
+      leafLines = lib.filter (s: s != "") (
+        lib.map (
+          k:
+          let
+            path = if prefix == "" then k else "${prefix}.${k}";
+          in
+          if lib.elem path secretPaths then "" else "${k} = ${tomlValue tbl.${k}}"
+        ) leafNames
+      );
+      groupLines = lib.filter (s: s != "") (
+        lib.map (
+          k:
+          let
+            path = if prefix == "" then k else "${prefix}.${k}";
+            body = tomlEmit path tbl.${k};
+          in
+          if body == "" then "" else "[${path}]\n" + body
+        ) groupNames
+      );
+    in
+    lib.concatStringsSep "\n" (leafLines ++ groupLines);
 
   homeService = {
     description = homeCfg.description;
@@ -566,28 +634,29 @@ let
           Environment = lib.mapAttrsToList (k: v: "${k}=${v}") config.services.${sysCfg.name}.environment;
         }
         //
-          lib.optionalAttrs ((secretKeys != [ ]) || config.services.${sysCfg.name}.environmentFile != [ ])
+          lib.optionalAttrs ((secretPaths != [ ]) || config.services.${sysCfg.name}.environmentFile != [ ])
             {
               EnvironmentFile = lib.concatStringsSep " " (
-                (lib.optionals (secretKeys != [ ]) [ "/etc/${sysCfg.name}/secrets.env" ])
+                (lib.optionals (secretPaths != [ ]) [ "/etc/${sysCfg.name}/secrets.env" ])
                 ++ config.services.${sysCfg.name}.environmentFile
               );
             }
         // config.services.${sysCfg.name}.serviceConfig;
       };
       environment.etc."${sysCfg.name}/config.toml" = {
-        text = lib.concatStringsSep "\n" (
-          lib.mapAttrsToList (k: v: "${k} = ${tomlValue v}") (
-            lib.filterAttrs (k: v: !(lib.elem k secretKeys)) config.services.${sysCfg.name}.config
-          )
-        );
+        text = tomlEmit "" config.services.${sysCfg.name}.config;
         mode = "0644";
       };
-      environment.etc."${sysCfg.name}/secrets.env" = lib.mkIf (secretKeys != [ ]) {
+      environment.etc."${sysCfg.name}/secrets.env" = lib.mkIf (secretPaths != [ ]) {
         text = lib.concatStringsSep "\n" (
-          lib.mapAttrsToList (k: v: "${envName k}=${v}") (
-            lib.filterAttrs (k: v: lib.elem k secretKeys) config.services.${sysCfg.name}.config
-          )
+          lib.map (
+            path:
+            let
+              parts = lib.splitString "." path;
+              val = lib.getAttrFromPath parts config.services.${sysCfg.name}.config;
+            in
+            "${envName path}=${val}"
+          ) secretPaths
         );
         mode = "0600";
       };

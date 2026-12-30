@@ -1,12 +1,18 @@
-# Typed config entries for the example service. Each top-level table becomes a
-# typed option under services.rusty-example.config.<key>. `secret = true` entries
-# are written to /etc/rusty-example/secrets.env (mode 0600) and passed to the unit
-# via EnvironmentFile; the rest go to /etc/rusty-example/config.toml (mode 0644).
+# Typed config entries for the example service. A table with `type` is a leaf;
+# a table without `type` is a group whose sub-tables become nested options under
+# services.rusty-example.config.<group>.<key>. `secret = true` leaves go to
+# /etc/rusty-example/secrets.env (mode 0600); the rest to
+# /etc/rusty-example/config.toml (mode 0644) with [group] sections.
 
-[listen]
+[server]
+[server.host]
 type = "string"
-default = "127.0.0.1:8080"
-description = "Address to bind."
+default = "127.0.0.1"
+description = "Bind address."
+[server.port]
+type = "int"
+default = 8080
+description = "Bind port."
 
 [workers]
 type = "int"
@@ -19,7 +25,8 @@ values = [ "debug", "info", "warn", "error" ]
 default = "info"
 description = "Log level."
 
-[db-url]
+[db]
+[db.url]
 type = "string"
 default = "postgres://localhost/app"
 secret = true
