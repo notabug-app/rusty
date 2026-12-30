@@ -1,14 +1,14 @@
-# Typed config entries for the example service. A table with `type` is a leaf;
-# a table without `type` is a group whose sub-tables become nested options under
-# services.rusty-example.config.<group>.<key>. `secret = true` leaves go to
-# /etc/rusty-example/secrets.env (mode 0600); the rest to
-# /etc/rusty-example/config.toml (mode 0644) with [group] sections.
+# Typed config entries for the example service. A [path.to.leaf] table with
+# `type` is a leaf; a table without `type` is a group whose sub-tables become
+# nested options under services.rusty-example.config.<group>.<key>.
+# `secret = true` leaves go to /etc/rusty-example/secrets.env (mode 0600);
+# the rest to /etc/rusty-example/config.toml (mode 0644) with [group] sections.
 
-[server]
 [server.host]
 type = "string"
 default = "127.0.0.1"
 description = "Bind address."
+
 [server.port]
 type = "int"
 default = 8080
@@ -25,7 +25,6 @@ values = [ "debug", "info", "warn", "error" ]
 default = "info"
 description = "Log level."
 
-[db]
 [db.url]
 type = "string"
 default = "postgres://localhost/app"

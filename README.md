@@ -105,11 +105,13 @@ with `type` is a **leaf** entry; a table without `type` is a **group** whose
 sub-tables become nested options under `services.<name>.config.<group>.<key>`:
 
 ```toml
-[server]                 # group (no `type`)
+# [path.to.leaf] with `type` = leaf; a table without `type` = group.
+# `[server.host]` implicitly creates `server`; no bare `[server]` needed.
 [server.host]
 type = "string"          # string | int | bool | enum | list
 default = "127.0.0.1"
 description = "Bind address."
+
 [server.port]
 type = "int"
 default = 8080
@@ -123,7 +125,6 @@ type = "enum"
 values = [ "debug", "info", "warn", "error" ]
 default = "info"
 
-[db]                     # group
 [db.url]
 type = "string"
 default = "postgres://localhost/app"
