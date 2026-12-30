@@ -39,10 +39,19 @@
 
   # Opt-in services, fully configurable.
   #   service.system = { enable, name, description, wantedBy, after, user, group,
+  #                      dynamicUser, stateDirectory, environmentFile,
   #                      arguments, environment, workingDirectory, serviceConfig,
   #                      path, module };
   #   service.home   = { enable, name, description, wantedBy, after,
+  #                      stateDirectory, environmentFile,
   #                      arguments, environment, serviceConfig, module };
+  #
+  #   dynamicUser    = false | true   -> systemd DynamicUser= (ephemeral user).
+  #   stateDirectory = null | true | "name" -> StateDirectory=; with dynamicUser
+  #                 this lands at /var/lib/private/<name> (private, 0700),
+  #                 bind-mounted to /var/lib/<name> inside the unit.
+  #   environmentFile = [ "/path.env", ... ] -> EnvironmentFile= (space-joined;
+  #                 prefix a path with "-" to ignore a missing file).
   service ? { },
 
   # Opt-out dev shell.
@@ -68,42 +77,46 @@ let
 
   # --- dependency pinning -------------------------------------------------
   cargoDeps =
-    if cargoLock != null
-    then pkgs'.rustPlatform.importCargoLock cargoLock
-    else if cargoHash != null
-    then pkgs'.rustPlatform.fetchCargoVendor {
-      inherit src;
-      name = "${pname'}-cargo-deps";
-      hash = cargoHash;
-    }
-    else throw "rusty: set either `cargoHash` or `cargoLock` for ${src}";
+    if cargoLock != null then
+      pkgs'.rustPlatform.importCargoLock cargoLock
+    else if cargoHash != null then
+      pkgs'.rustPlatform.fetchCargoVendor {
+        inherit src;
+        name = "${pname'}-cargo-deps";
+        hash = cargoHash;
+      }
+    else
+      throw "rusty: set either `cargoHash` or `cargoLock` for ${src}";
 
   # Shared cargo config: point crates at the vendored sources, stay offline.
   # NB: store paths are read-only (0444) and `cp` copies that mode onto the
   # copy, so every artifact we later append to / overwrite must be made
   # writable first.
-  cargoConfigScript =
-    ''
-      mkdir -p .cargo
-      chmod -R u+w .cargo
-    ''
-    + (if cargoLock != null
-       then ''
-         cp -r --reflink=auto ${cargoDeps} ./cargo-vendor-dir
-         chmod -R u+w ./cargo-vendor-dir
-         cp ${cargoDeps}/.cargo/config.toml .cargo/config.toml
-         chmod u+w .cargo/config.toml
-       ''
-       else ''
-         sed "s|@vendor@|${cargoDeps}|g" ${cargoDeps}/.cargo/config.toml > .cargo/config.toml
-         chmod u+w .cargo/config.toml
-       '')
-    + ''
-      printf '\n[net]\noffline = true\n' >> .cargo/config.toml
-    '';
+  cargoConfigScript = ''
+    mkdir -p .cargo
+    chmod -R u+w .cargo
+  ''
+  + (
+    if cargoLock != null then
+      ''
+        cp -r --reflink=auto ${cargoDeps} ./cargo-vendor-dir
+        chmod -R u+w ./cargo-vendor-dir
+        cp ${cargoDeps}/.cargo/config.toml .cargo/config.toml
+        chmod u+w .cargo/config.toml
+      ''
+    else
+      ''
+        sed "s|@vendor@|${cargoDeps}|g" ${cargoDeps}/.cargo/config.toml > .cargo/config.toml
+        chmod u+w .cargo/config.toml
+      ''
+  )
+  + ''
+    printf '\n[net]\noffline = true\n' >> .cargo/config.toml
+  '';
 
-  featureFlags = lib.optionalString (cargoBuildFeatures != [ ])
-    "--features=${lib.concatStringsSep "," cargoBuildFeatures}";
+  featureFlags = lib.optionalString (
+    cargoBuildFeatures != [ ]
+  ) "--features=${lib.concatStringsSep "," cargoBuildFeatures}";
 
   cargoBuildCmd =
     if cargoBuildType == "debug" then "cargo build" else "cargo build --profile ${cargoBuildType}";
@@ -122,7 +135,8 @@ let
   # Cargo.toml has its `[package]` version line stripped, so version bumps don't
   # invalidate the cached dependency build; source edits don't either, because
   # no source file is referenced.
-  collectManifests = prefix: dir:
+  collectManifests =
+    prefix: dir:
     let
       entries = builtins.readDir dir;
       names = builtins.attrNames entries;
@@ -132,26 +146,35 @@ let
       # whole line. Anchored at the start, this catches the `[package]` version
       # line (`version = "x"`) but not dependency specs like `clap = { version = … }`.
       stripVersion = lib.concatStringsSep "\n" (
-        lib.filter (line: builtins.match "^[[:space:]]*version[[:space:]]*=[[:space:]]*\"[^\"]*\"$" line == null)
-          (lib.splitString "\n" (builtins.readFile "${dir}/Cargo.toml"))
+        lib.filter (
+          line: builtins.match "^[[:space:]]*version[[:space:]]*=[[:space:]]*\"[^\"]*\"$" line == null
+        ) (lib.splitString "\n" (builtins.readFile "${dir}/Cargo.toml"))
       );
-      here = lib.listToAttrs (map (n:
-        lib.nameValuePair
-          (if prefix == "" then n else "${prefix}/${n}")
-          (if n == "Cargo.toml" then stripVersion else builtins.readFile "${dir}/${n}")
-      ) manifests);
-      below = lib.foldl (acc: d: acc // collectManifests (if prefix == "" then d else "${prefix}/${d}") "${dir}/${d}") { } subdirs;
-    in here // below;
+      here = lib.listToAttrs (
+        map (
+          n:
+          lib.nameValuePair (if prefix == "" then n else "${prefix}/${n}") (
+            if n == "Cargo.toml" then stripVersion else builtins.readFile "${dir}/${n}"
+          )
+        ) manifests
+      );
+      below = lib.foldl (
+        acc: d: acc // collectManifests (if prefix == "" then d else "${prefix}/${d}") "${dir}/${d}"
+      ) { } subdirs;
+    in
+    here // below;
 
   manifestFiles = collectManifests "" src;
 
   manifestsSrc = pkgs'.runCommand "${pname'}-manifests" { } ''
-    ${lib.concatStringsSep "\n" (lib.mapAttrsToList (rel: content: ''
-      mkdir -p "$(dirname "$out/${rel}")"
-      cat > "$out/${rel}" <<'RUSTYEOF'
-${content}
-RUSTYEOF
-    '') manifestFiles)}
+    ${lib.concatStringsSep "\n" (
+      lib.mapAttrsToList (rel: content: ''
+              mkdir -p "$(dirname "$out/${rel}")"
+              cat > "$out/${rel}" <<'RUSTYEOF'
+        ${content}
+        RUSTYEOF
+      '') manifestFiles
+    )}
   '';
 
   depsSrc = pkgs'.runCommand "${pname'}-deps-src" { } ''
@@ -207,7 +230,10 @@ RUSTYEOF
   cargoDepsBuild = pkgs'.stdenv.mkDerivation {
     name = "${pname'}-cargo-deps";
     src = depsSrc;
-    nativeBuildInputs = [ pkgs'.rustc pkgs'.cargo ];
+    nativeBuildInputs = [
+      pkgs'.rustc
+      pkgs'.cargo
+    ];
     buildPhase = ''
       runHook preBuild
       export CARGO_HOME="$TMPDIR/cargo-home"
@@ -226,9 +252,18 @@ RUSTYEOF
   # NB: `recursiveUpdate`, not `//` — a shallow merge would replace a whole
   # shell's attrset, dropping the `command` default when only `enabled` is set.
   autocompletionCfg = lib.recursiveUpdate {
-    bash = { enabled = false; command = null; };
-    zsh = { enabled = false; command = null; };
-    fish = { enabled = false; command = null; };
+    bash = {
+      enabled = false;
+      command = null;
+    };
+    zsh = {
+      enabled = false;
+      command = null;
+    };
+    fish = {
+      enabled = false;
+      command = null;
+    };
   } autocompletion;
 
   completionDirs = {
@@ -237,13 +272,16 @@ RUSTYEOF
     fish = "share/fish/vendor_completions.d/${pname'}.fish";
   };
 
-  completionScript = lib.concatLines (lib.mapAttrsToList (shell: cfg:
-    lib.optionalString cfg.enabled ''
-      emit_completion ${shell} "$out/${completionDirs.${shell}}" ${
-        if cfg.command != null then "\"${cfg.command}\"" else ""
-      }
-    ''
-  ) autocompletionCfg);
+  completionScript = lib.concatLines (
+    lib.mapAttrsToList (
+      shell: cfg:
+      lib.optionalString cfg.enabled ''
+        emit_completion ${shell} "$out/${completionDirs.${shell}}" ${
+          if cfg.command != null then "\"${cfg.command}\"" else ""
+        }
+      ''
+    ) autocompletionCfg
+  );
 
   # --- source build (reuses dependency artifacts) --------------------------
   package = pkgs'.stdenv.mkDerivation rec {
@@ -253,7 +291,10 @@ RUSTYEOF
     # mkDerivation cannot derive `name`.
     version = version';
     src = src';
-    nativeBuildInputs = [ pkgs'.rustc pkgs'.cargo ];
+    nativeBuildInputs = [
+      pkgs'.rustc
+      pkgs'.cargo
+    ];
     buildPhase = ''
       runHook preBuild
       export CARGO_HOME="$TMPDIR/cargo-home"
@@ -293,13 +334,17 @@ RUSTYEOF
     after = [ ];
     user = null;
     group = null;
+    dynamicUser = false;
+    stateDirectory = null;
+    environmentFile = [ ];
     arguments = [ ];
     environment = { };
     workingDirectory = null;
     serviceConfig = { };
     path = [ ];
     module = { };
-  } // (service.system or { });
+  }
+  // (service.system or { });
 
   homeCfg = {
     enable = false;
@@ -307,14 +352,37 @@ RUSTYEOF
     description = cargoMeta.meta.description or "${pname'} service";
     wantedBy = [ ];
     after = [ ];
+    stateDirectory = null;
+    environmentFile = [ ];
     arguments = [ ];
     environment = { };
     serviceConfig = { };
     module = { };
-  } // (service.home or { });
+  }
+  // (service.home or { });
 
   envList = lib.mapAttrsToList (k: v: "${k}=${v}") sysCfg.environment;
   homeEnvList = lib.mapAttrsToList (k: v: "${k}=${v}") homeCfg.environment;
+
+  # `stateDirectory`: null = off, true = use the service name, string = custom.
+  # With `dynamicUser`, systemd places this at /var/lib/private/<name>.
+  sysStateDir =
+    if sysCfg.stateDirectory == null then
+      null
+    else if sysCfg.stateDirectory == true then
+      sysCfg.name
+    else
+      sysCfg.stateDirectory;
+  homeStateDir =
+    if homeCfg.stateDirectory == null then
+      null
+    else if homeCfg.stateDirectory == true then
+      homeCfg.name
+    else
+      homeCfg.stateDirectory;
+
+  sysEnvFile = lib.concatStringsSep " " sysCfg.environmentFile;
+  homeEnvFile = lib.concatStringsSep " " homeCfg.environmentFile;
 
   systemService = {
     description = sysCfg.description;
@@ -327,8 +395,13 @@ RUSTYEOF
     }
     // lib.optionalAttrs (sysCfg.user != null) { User = sysCfg.user; }
     // lib.optionalAttrs (sysCfg.group != null) { Group = sysCfg.group; }
-    // lib.optionalAttrs (sysCfg.workingDirectory != null) { WorkingDirectory = sysCfg.workingDirectory; }
+    // lib.optionalAttrs sysCfg.dynamicUser { DynamicUser = true; }
+    // lib.optionalAttrs (sysStateDir != null) { StateDirectory = sysStateDir; }
+    // lib.optionalAttrs (sysCfg.workingDirectory != null) {
+      WorkingDirectory = sysCfg.workingDirectory;
+    }
     // lib.optionalAttrs (envList != [ ]) { Environment = envList; }
+    // lib.optionalAttrs (sysEnvFile != "") { EnvironmentFile = sysEnvFile; }
     // sysCfg.serviceConfig;
   };
 
@@ -339,34 +412,53 @@ RUSTYEOF
     Service = {
       ExecStart = lib.concatStringsSep " " ([ "${package}/bin/${binName}" ] ++ homeCfg.arguments);
     }
+    // lib.optionalAttrs (homeStateDir != null) { StateDirectory = homeStateDir; }
     // lib.optionalAttrs (homeEnvList != [ ]) { Environment = homeEnvList; }
+    // lib.optionalAttrs (homeEnvFile != "") { EnvironmentFile = homeEnvFile; }
     // homeCfg.serviceConfig;
   };
 
   # Convenience modules: plain attrsets using the captured `lib`, so they can
   # be imported anywhere without relying on evaluator-supplied module args.
-  nixosModule =
-    { config = lib.mkIf sysCfg.enable { systemd.services.${sysCfg.name} = systemService; }; }
-    // sysCfg.module;
+  nixosModule = {
+    config = lib.mkIf sysCfg.enable { systemd.services.${sysCfg.name} = systemService; };
+  }
+  // sysCfg.module;
 
-  homeModule =
-    { config = lib.mkIf homeCfg.enable { systemd.user.services.${homeCfg.name} = homeService; }; }
-    // homeCfg.module;
+  homeModule = {
+    config = lib.mkIf homeCfg.enable { systemd.user.services.${homeCfg.name} = homeService; };
+  }
+  // homeCfg.module;
 
   # --- dev shell -----------------------------------------------------------
   # NB: `devShell` here is the function argument (a plain attrset, default {});
   # the let-bound shell derivation is named `devShell'` to avoid recursion.
-  devShellCfg = { enable = true; } // devShell;
+  devShellCfg = {
+    enable = true;
+  }
+  // devShell;
   devShell' =
-    if devShellCfg.enable
-    then pkgs'.mkShell {
-      name = pname';
-      nativeBuildInputs = [ pkgs'.rustc pkgs'.cargo ];
-    }
-    else null;
+    if devShellCfg.enable then
+      pkgs'.mkShell {
+        name = pname';
+        nativeBuildInputs = [
+          pkgs'.rustc
+          pkgs'.cargo
+        ];
+      }
+    else
+      null;
 in
 rec {
-  inherit package cargoDeps cargoDepsBuild manifestsSrc depsSrc nixosModule homeModule;
+  inherit
+    package
+    cargoDeps
+    cargoDepsBuild
+    manifestsSrc
+    depsSrc
+    nixosModule
+    homeModule
+    ;
   pname = pname';
   version = version';
   devShell = devShell';
@@ -377,5 +469,7 @@ rec {
       (lib.mkIf sysCfg.enable { systemd.services.${sysCfg.name} = systemService; })
       (lib.mkIf homeCfg.enable { systemd.user.services.${homeCfg.name} = homeService; })
     ];
-  } // sysCfg.module // homeCfg.module;
+  }
+  // sysCfg.module
+  // homeCfg.module;
 }

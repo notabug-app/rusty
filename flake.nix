@@ -7,10 +7,20 @@
   };
 
   outputs =
-    { self, nixpkgs, treefmt-nix, ... }@inputs:
+    {
+      self,
+      nixpkgs,
+      treefmt-nix,
+      ...
+    }@inputs:
     let
       lib = nixpkgs.lib;
-      systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "x86_64-darwin"
+        "aarch64-darwin"
+      ];
       forAllSystems = f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
       # The public entry point: `rusty.setup-project { ... }`.
@@ -18,15 +28,14 @@
         args:
         import ./lib/setup-project.nix {
           lib = nixpkgs.lib;
-          defaultPkgs =
-            args.pkgs
-            or nixpkgs.legacyPackages.${args.system or builtins.currentSystem};
-        }
-        args;
+          defaultPkgs = args.pkgs or nixpkgs.legacyPackages.${args.system or builtins.currentSystem};
+        } args;
 
       exampleArgs = {
         src = ./example;
-        cargoLock = { lockFile = ./example/Cargo.lock; };
+        cargoLock = {
+          lockFile = ./example/Cargo.lock;
+        };
         service.system = {
           enable = true;
           wantedBy = [ "multi-user.target" ];
@@ -43,7 +52,8 @@
       exampleFor = pkgs: setup-project (exampleArgs // { inherit pkgs; });
       example = exampleFor nixpkgs.legacyPackages.x86_64-linux;
 
-      mkTreefmt = pkgs:
+      mkTreefmt =
+        pkgs:
         treefmt-nix.lib.mkWrapper pkgs {
           projectRootFile = "flake.nix";
           programs.nixfmt.enable = true;
@@ -57,10 +67,16 @@
         cargo-meta = import ./lib/cargo-meta.nix { lib = nixpkgs.lib; };
       };
 
-      packages = forAllSystems (pkgs: { default = (exampleFor pkgs).package; });
-      devShells = forAllSystems (pkgs: { default = (exampleFor pkgs).devShell; });
+      packages = forAllSystems (pkgs: {
+        default = (exampleFor pkgs).package;
+      });
+      devShells = forAllSystems (pkgs: {
+        default = (exampleFor pkgs).devShell;
+      });
       formatter = forAllSystems mkTreefmt;
-      checks = forAllSystems (pkgs: { format-check = mkTreefmt pkgs; });
+      checks = forAllSystems (pkgs: {
+        format-check = mkTreefmt pkgs;
+      });
 
       # Evaluates the NixOS service wiring end to end. `homeModule` targets
       # home-manager's `systemd.user.services` shape, so it is not imported here.
@@ -68,9 +84,15 @@
         system = "x86_64-linux";
         modules = [
           example.nixosModule
- {
-            fileSystems."/" = { device = "/dev/vda1"; fsType = "ext4"; };
-            fileSystems."/boot" = { device = "/dev/vda1"; fsType = "ext4"; };
+          {
+            fileSystems."/" = {
+              device = "/dev/vda1";
+              fsType = "ext4";
+            };
+            fileSystems."/boot" = {
+              device = "/dev/vda1";
+              fsType = "ext4";
+            };
             boot.loader.grub.device = "/dev/vda";
             system.stateVersion = "24.05";
           }

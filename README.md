@@ -81,9 +81,18 @@ For home-manager, import `project.homeModule`.
 | `devShell.enable` | `true` | provide a dev shell |
 
 `service.system` keys: `enable, name, description, wantedBy, after, user,
-group, arguments, environment, workingDirectory, serviceConfig, path, module`.
-`service.home` keys: `enable, name, description, wantedBy, after, arguments,
-environment, serviceConfig, module`.
+group, dynamicUser, stateDirectory, environmentFile, arguments, environment,
+workingDirectory, serviceConfig, path, module`.
+`service.home` keys: `enable, name, description, wantedBy, after, stateDirectory,
+environmentFile, arguments, environment, serviceConfig, module`.
+
+- `dynamicUser = true` sets systemd `DynamicUser=` (ephemeral user, no
+  `/etc/passwd` entry).
+- `stateDirectory = true | "name"` sets `StateDirectory=`; with `dynamicUser`
+  this lands at `/var/lib/private/<name>` (private, 0700), bind-mounted to
+  `/var/lib/<name>` inside the unit. `null` (default) leaves it off.
+- `environmentFile = [ "/path.env", … ]` sets `EnvironmentFile=` (space-joined;
+  prefix a path with `-` to ignore a missing file).
 
 ## Example
 

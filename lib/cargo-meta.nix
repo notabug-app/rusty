@@ -20,10 +20,7 @@ let
 
   # [[bin]] entries: a single bin becomes meta.mainProgram.
   bins = toml.bin or [ ];
-  mainProgram =
-    if lib.length bins == 1
-    then (builtins.head bins).name or pname
-    else null;
+  mainProgram = if lib.length bins == 1 then (builtins.head bins).name or pname else null;
 
   # SPDX identifier -> nixpkgs license set. `lib.licenses` is keyed by nixpkgs'
   # own camelCase names (mit, apache20, gpl3Only), not SPDX ids, so resolve via
@@ -31,9 +28,10 @@ let
   # treated as unfree; the raw string stays available in `package.license`.
   spdx = package.license or null;
   license =
-    if spdx != null && lib.isString spdx
-    then lib.getLicenseFromSpdxIdOr spdx lib.licenses.unfree
-    else lib.licenses.unfree;
+    if spdx != null && lib.isString spdx then
+      lib.getLicenseFromSpdxIdOr spdx lib.licenses.unfree
+    else
+      lib.licenses.unfree;
 
   meta = lib.filterAttrs (_: v: v != null) {
     description = package.description or null;
@@ -45,6 +43,11 @@ let
   };
 in
 {
-  inherit pname version package meta;
+  inherit
+    pname
+    version
+    package
+    meta
+    ;
   cargoToml = toml;
 }
